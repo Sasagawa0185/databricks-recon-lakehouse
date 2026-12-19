@@ -285,7 +285,10 @@ for anomaly_type, flag_col, batch_col, status in LABEL_TYPES:
     )
     labels = part if labels is None else labels.unionByName(part)
 
-labels.filter(F.col("batch_date").isin(RUN_DATES)).createOrReplaceTempView("new_labels")
+# 業務日が処理範囲に入るものは、到着がまだ先（遅延・訂正）でも入れておく。
+# 入れないと、04 で「到着待ちの差異」がラベルのない差異（誤検知）に見える
+(labels.filter(F.col("biz_date").between(F.lit(RUN_START), F.lit(RUN_END)) | F.col("batch_date").isin(RUN_DATES))
+ .createOrReplaceTempView("new_labels"))
 spark.sql(f"""
 MERGE INTO {tbl(SCHEMA_SILVER, 'injected_anomalies')} t
 USING new_labels s

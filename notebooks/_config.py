@@ -91,6 +91,44 @@ def hash_uniform(col, salt: int):
     """
     return F.pmod(F.xxhash64(col, F.lit(SEED + salt)), F.lit(1_000_000)) / 1_000_000.0
 
+# Gold を作り直す業務日の範囲。訂正は業務日の3日後に届くので、処理範囲の3日前から計算し直す
+RECON_START = max(RUN_START - timedelta(days=CORRECTION_DELAY_DAYS), START_DATE)
+RECON_END = RUN_END
+
+def detection_eval():
+    """注入した異常（正解ラベル）と gold.recon_result を取引ごとに比べる（検証用。04 と 05 で使う）。
+
+    戻り値：(取引ごとの比較, 誤検知の DataFrame)
+    - expected_status：ベンダー側の異常 > 重複 > MATCH の順で決める（Gold の分類の優先順位と同じ）
+    - pending：遅延・訂正の到着が RUN_END より後で、まだ最終の分類にならない取引。比較から外す
+    """
+    vendor_types = ["AMOUNT_TAMPER", "DIGIT_ERROR", "VENDOR_MISSING"]
+    labels = (spark.table(tbl(SCHEMA_SILVER, "injected_anomalies"))
+              .filter(F.col("biz_date").between(F.lit(RECON_START), F.lit(RECON_END))))
+    per_txn = (
+        labels.groupBy("txn_id")
+        .agg(F.max((F.col("batch_date") > F.lit(RUN_END)).cast("int")).alias("pending"),
+             F.max(F.when(F.col("anomaly_type").isin(vendor_types), F.col("expected_status"))).alias("vendor_status"),
+             F.max((F.col("anomaly_type") == "DUPLICATE").cast("int")).alias("has_dup"),
+             F.max(F.col("expected_is_anomaly").cast("int")).alias("expected_anomaly"),
+             F.sort_array(F.collect_set("anomaly_type")).alias("anomaly_types"))
+        .withColumn("expected_status", F.coalesce(
+            F.col("vendor_status"), F.when(F.col("has_dup") == 1, F.lit("DUPLICATE")), F.lit("MATCH")))
+        .withColumn("expected_is_anomaly", F.col("expected_anomaly") == 1)
+        .drop("vendor_status", "has_dup", "expected_anomaly")
+    )
+    recon = (spark.table(tbl(SCHEMA_GOLD, "recon_result"))
+             .filter(F.col("biz_date").between(F.lit(RECON_START), F.lit(RECON_END))))
+    ev = (per_txn.filter(F.col("pending") == 0).drop("pending")
+          .join(recon.select("txn_id", F.col("status").alias("actual_status"),
+                             F.col("is_anomaly").alias("actual_is_anomaly")), "txn_id", "left")
+          .withColumn("actual_status", F.coalesce(F.col("actual_status"), F.lit("NOT_FOUND")))
+          .withColumn("detected", (F.col("expected_status") == F.col("actual_status")) &
+                      (F.col("expected_is_anomaly") == F.coalesce(F.col("actual_is_anomaly"), F.lit(False)))))
+    false_positives = (recon.filter((F.col("status") != "MATCH") | F.col("is_anomaly"))
+                       .join(per_txn.select("txn_id"), "txn_id", "left_anti"))
+    return ev, false_positives
+
 if _missing_params:
     # 00、02 など処理範囲を使わないノートブック。既定値の範囲を表示すると紛らわしいので出さない
     print(f"CATALOG={CATALOG}  （ウィジェットなし：このノートブックは処理範囲を使わない）")
