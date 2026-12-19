@@ -63,7 +63,9 @@
 
 1. ワークスペースの Git フォルダとして、このリポジトリを取り込む
 2. `notebooks/00_setup.py` を実行する
-3. `01` から `05` を順に実行する。ウィジェットの `run_date` で対象日、`scale` でデータ規模を指定する
+3. `01` から `05` を順に実行する。ウィジェットの `run_date` と `n_days` で処理する到着日の範囲（`run_date` から `n_days` 日遡る）、`scale` でデータ規模を指定する
+   - 初回の例：`run_date = 2026-10-10`、`n_days = 10`、`scale = small`（約11万件）
+   - フル期間：`run_date = 2026-12-29`、`n_days = 90`（small で約100万件、full で約2,700万件）
 4. Lakeflow Jobs に登録して日次実行する（手順は `docs/architecture.md` に書く）
 
 ## 検証結果サマリ

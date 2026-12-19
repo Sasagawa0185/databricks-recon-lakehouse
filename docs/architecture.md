@@ -13,9 +13,11 @@
 ### Bronze（取込：加工しない）
 | テーブル | 主な列 |
 |---|---|
-| `bronze.pos_raw` | txn_id, store_id, payment_method_id, txn_ts, biz_date, amount, is_correction, _ingested_at, _source_file |
-| `bronze.vendor_raw` | settlement_id, txn_id, vendor_id, store_id, payment_method_id, biz_date, settled_date, gross_amount, fee_amount, net_amount, _ingested_at, _source_file |
-| `bronze.ledger_raw` | store_id, biz_date, booked_amount, booked_at, _ingested_at, _source_file |
+| `bronze.pos_raw` | txn_id, store_id, payment_method_id, txn_ts, biz_date, quantity, unit_price, amount, is_correction, batch_date, _ingested_at, _source_file |
+| `bronze.vendor_raw` | settlement_id, txn_id, vendor_id, store_id, payment_method_id, biz_date, settled_date, gross_amount, fee_amount, net_amount, batch_date, _ingested_at, _source_file |
+| `bronze.ledger_raw` | store_id, biz_date, booked_amount, booked_at, batch_date, _ingested_at, _source_file |
+
+`batch_date` はデータが届いた日（Volume のフォルダ `batch_date=YYYY-MM-DD`）。業務日 `biz_date` とは、遅延到着と訂正のときだけ違う。
 
 ### Silver（整形）
 | テーブル | 処理 | クラスタリング |
@@ -36,7 +38,28 @@
 | テーブル | 内容 |
 |---|---|
 | `silver.store_master` | 300店舗：store_id, store_name, region, open_date |
-| `silver.payment_method_master` | 8種：payment_method_id, name, vendor_id |
+| `silver.payment_method_master` | 8種：payment_method_id, payment_method_code, name, vendor_id, vendor_name, fee_rate, settle_lag_days |
+| `silver.injected_anomalies` | 注入した異常の正解ラベル（検証用）。パイプライン（02〜04）からは読まず、05 の検知率の確認だけに使う |
+
+## 2.5 合成データと異常の注入
+
+- 乱数は `xxhash64(取引ID, SEED)` で作る（`_config.hash_uniform`）。`rand(seed)` はパーティション構成で値が変わるので使わない。生成した DataFrame をキャッシュせずに何度書き出しても、同じ取引は同じ値になる
+- 業務日 d の取引は ID の範囲で決まるので、どの日のバッチから生成しても同じデータになる
+- 元データ（Volume のファイル）には、どれが異常かの印を入れない。正解ラベルは `silver.injected_anomalies` に分ける
+- 既にあるバッチのフォルダは書き直さない。Auto Loader が同じデータを二重に取り込まないようにするため
+
+| パターン | 対象 | 実装 | Gold での見え方 |
+|---|---|---|---|
+| 金額の改変（0.1%） | 差異店舗30 | ベンダーの金額を1〜10%ずらす | AMOUNT_DIFF のまま残る |
+| 桁誤り（0.005%） | 差異店舗30 | ベンダーの金額を10倍にする | AMOUNT_DIFF。元の金額が約11,112円以上なら10万円超 |
+| ベンダー明細の欠落（0.05%） | 差異店舗30 | ベンダー側から除く | MISSING_VENDOR のまま残る |
+| 重複送信（0.03%） | 全店舗 | 同じバッチに同じ行を2回入れる | Silver で除く。Bronze を見て DUPLICATE |
+| 遅延到着（1%） | 全店舗 | 翌日のバッチに入れる | 当日は MISSING_POS、翌日の再実行で MATCH |
+| 訂正データ（0.05%） | 全店舗 | 最初は1個多く打った金額、3日後に `is_correction=true` で正しい金額 | 訂正前は AMOUNT_DIFF、MERGE 後に MATCH |
+
+- ベンダー側の差異は30店舗だけに入れる（「月30店舗くらいに差異」の想定）。注入率は全体での率で、対象店舗の中では10倍の率になる
+- 1件の金額は最大25,000円（5個 × 5,000円）なので、改変だけでは10万円を超えない。10万円超の異常は桁誤りで作る
+- 台帳は店舗日報からの計上とし、正しい金額・全取引・重複なしの合計にする。POS と台帳の差異は、遅延と訂正が反映されると消える
 
 ## 3. 突合の粒度
 
@@ -69,8 +92,9 @@
 ```
 generate_and_ingest ─> silver_transform ─> gold_reconcile ─> quality_checks
 ```
-- ジョブパラメータ：`run_date`（既定は前日）、`scale`
-- バックフィル：`run_date` を指定して再実行する
+- ジョブパラメータ：`run_date`（既定は前日）、`n_days`（既定は1）、`scale`
+  - 処理範囲は到着日で `run_date - n_days + 1` 〜 `run_date`
+- バックフィル：`run_date` と `n_days` を指定して再実行する。02 は Auto Loader なので新しいファイルだけを取り込み、03 は MERGE の条件で同じバッチを二重に反映しない
 - Free Edition の制約（同時タスクは最大5つ）に合わせ、タスクは直列にする
 
 ## 7. Free Edition と本番の違い
