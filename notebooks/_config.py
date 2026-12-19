@@ -2,6 +2,7 @@
 # MAGIC %md
 # MAGIC # 共通設定
 # MAGIC 各ノートブックの先頭で `%run ./_config` を実行して読み込む。
+# MAGIC 処理範囲を使うノートブック（01、03、04、05）は、その前のセルでウィジェットを作る。
 # MAGIC
 # MAGIC 処理する範囲は「バッチの到着日」で決める：`run_date - n_days + 1` 〜 `run_date`
 # MAGIC - 日次実行：`n_days = 1`（`run_date` の既定は前日）
@@ -53,13 +54,18 @@ SCALE_ROWS = {
 
 # COMMAND ----------
 
-dbutils.widgets.text("run_date", (date.today() - timedelta(days=1)).isoformat(), "対象日 (YYYY-MM-DD)")
-dbutils.widgets.text("n_days", "1", "日数（run_date から遡る）")
-dbutils.widgets.dropdown("scale", "small", list(SCALE_ROWS.keys()), "データ規模")
+# ウィジェット（run_date / n_days / scale）は、各ノートブックの先頭のセルで作る。
+# %run で読み込んだ先で作ると、新しいノートブック画面の Parameters パネルに出ないため。
+# ここでは値を読むだけにし、ウィジェットがないノートブック（00、02）では既定値を使う。
+def get_param(name: str, default: str) -> str:
+    try:
+        return dbutils.widgets.get(name)
+    except Exception:  # ウィジェットがない
+        return default
 
-RUN_DATE = dbutils.widgets.get("run_date")
-N_RUN_DAYS = int(dbutils.widgets.get("n_days"))
-SCALE = dbutils.widgets.get("scale")
+RUN_DATE = get_param("run_date", (date.today() - timedelta(days=1)).isoformat())
+N_RUN_DAYS = int(get_param("n_days", "1"))
+SCALE = get_param("scale", "small")
 
 RUN_END = date.fromisoformat(RUN_DATE)
 RUN_START = RUN_END - timedelta(days=N_RUN_DAYS - 1)
