@@ -57,10 +57,13 @@ SCALE_ROWS = {
 # ウィジェット（run_date / n_days / scale）は、各ノートブックの先頭のセルで作る。
 # %run で読み込んだ先で作ると、新しいノートブック画面の Parameters パネルに出ないため。
 # ここでは値を読むだけにし、ウィジェットがないノートブック（00、02）では既定値を使う。
+_missing_params = []  # ウィジェットがなく既定値を使ったパラメータ
+
 def get_param(name: str, default: str) -> str:
     try:
         return dbutils.widgets.get(name)
     except Exception:  # ウィジェットがない
+        _missing_params.append(name)
         return default
 
 RUN_DATE = get_param("run_date", (date.today() - timedelta(days=1)).isoformat())
@@ -88,5 +91,9 @@ def hash_uniform(col, salt: int):
     """
     return F.pmod(F.xxhash64(col, F.lit(SEED + salt)), F.lit(1_000_000)) / 1_000_000.0
 
-print(f"CATALOG={CATALOG}  RUN={RUN_START}〜{RUN_END}（{N_RUN_DAYS}日）  "
-      f"SCALE={SCALE}（{SCALE_ROWS[SCALE]:,}件 / {N_DAYS}日 = {ROWS_PER_DAY:,}件/日）")
+if _missing_params:
+    # 00、02 など処理範囲を使わないノートブック。既定値の範囲を表示すると紛らわしいので出さない
+    print(f"CATALOG={CATALOG}  （ウィジェットなし：このノートブックは処理範囲を使わない）")
+else:
+    print(f"CATALOG={CATALOG}  RUN={RUN_START}〜{RUN_END}（{N_RUN_DAYS}日）  "
+          f"SCALE={SCALE}（{SCALE_ROWS[SCALE]:,}件 / {N_DAYS}日 = {ROWS_PER_DAY:,}件/日）")
