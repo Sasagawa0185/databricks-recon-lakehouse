@@ -17,6 +17,20 @@
 
 # COMMAND ----------
 
+# MAGIC %md
+# MAGIC ## 0. パラメータ（ウィジェット）
+# MAGIC このセルを先に実行し、Parameters パネルで `run_date`・`n_days`・`scale` を設定してから残りを実行する
+
+# COMMAND ----------
+
+from datetime import date, timedelta
+
+dbutils.widgets.text("run_date", (date.today() - timedelta(days=1)).isoformat(), "対象日 (YYYY-MM-DD)")
+dbutils.widgets.text("n_days", "1", "日数（run_date から遡る）")
+dbutils.widgets.dropdown("scale", "small", ["small", "full"], "データ規模")
+
+# COMMAND ----------
+
 # MAGIC %run ./_config
 
 # COMMAND ----------
